@@ -1,0 +1,9 @@
+# Permite acesso sem root ao leitor biométrico Synaptics 06cb:0081
+# Útil tanto para USB passthrough no QEMU quanto para testes com pyusb (PoC Python)
+#
+# Instalação:
+#   sudo cp 99-synaptics-06cb-0081.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=06cb --attr-match=idProduct=0081
+
+SUBSYSTEM=="usb", ATTR{idVendor}=="06cb", ATTR{idProduct}=="0081", MODE="0660", GROUP="wheel", TAG+="uaccess"
