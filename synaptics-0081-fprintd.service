@@ -1,0 +1,23 @@
+[Unit]
+Description=Synaptics 06cb:0081 Fingerprint Authentication Daemon (fprintd-compatible)
+After=dbus.service
+
+[Service]
+Type=dbus
+BusName=net.reactivated.Fprint
+Environment=SYNAPTICS_0081_DATA_DIR=/var/lib/synaptics-0081
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /usr/lib/synaptics-0081-fprintd/synaptics_0081_fprintd.py
+Restart=on-failure
+RestartSec=2
+StateDirectory=synaptics-0081
+StateDirectoryMode=0700
+
+ProtectSystem=strict
+ReadWritePaths=/var/lib/synaptics-0081
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

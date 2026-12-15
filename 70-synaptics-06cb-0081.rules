@@ -1,0 +1,1 @@
+SUBSYSTEM=="usb", ATTR{idVendor}=="06cb", ATTR{idProduct}=="0081", MODE="0660", GROUP="wheel", TAG+="uaccess"
