@@ -23,14 +23,15 @@ lsusb -d 06cb:0081
 3. **Hardware Calibration & Matching:** Runs the sensor's 3-pass analog calibration, captures calibrated 112×112 fingerprint images, and performs SIFT + rigid RANSAC geometric verification per user.
 4. **Standard D-Bus API:** Exposes `net.reactivated.Fprint.Manager` and `net.reactivated.Fprint.Device` on the system bus.
 
-## Installation (Arch Linux / CachyOS / Manjaro — AUR)
+## Installation (Arch Linux / CachyOS / Manjaro)
 
 ```bash
-paru -S synaptics-0081-fprintd
-# or: yay -S synaptics-0081-fprintd
+git clone https://github.com/jimmystelzer/synaptics-0081-fprintd.git
+cd synaptics-0081-fprintd/arch
+makepkg -si
 ```
 
-The AUR `PKGBUILD` automatically downloads the official Lenovo driver (`f9y103af.exe`), verifies its SHA-256 checksum, extracts the required blobs, and installs the systemd service and setup tool.
+The `PKGBUILD` automatically downloads the official Lenovo driver (`f9y103af.exe`), verifies its SHA-256 checksum, extracts the required blobs, and installs the systemd service, D-Bus activation override, udev rule, and `synaptics-0081-setup` tool as a native `pacman` package.
 
 ## First-Time Setup
 

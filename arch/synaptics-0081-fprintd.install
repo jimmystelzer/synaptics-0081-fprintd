@@ -1,0 +1,36 @@
+post_install() {
+    cat << 'EOF'
+
+==> synaptics-0081-fprintd instalado!
+==> Passos para ativar o leitor biométrico Synaptics 06cb:0081:
+
+  1. Desative/mascare o fprintd padrão (o daemon usa a mesma interface D-Bus):
+       sudo systemctl stop fprintd.service
+       sudo systemctl mask fprintd.service
+
+  2. Faça o pareamento TLS e a calibração inicial (NÃO encoste o dedo durante a calibração):
+       sudo synaptics-0081-setup
+
+  3. Habilite e inicie o serviço:
+       sudo systemctl enable --now synaptics-0081-fprintd.service
+
+  4. Cadastre e teste sua digital:
+       fprintd-enroll -f right-index-finger
+       fprintd-verify
+
+  5. (Opcional) Para usar no sudo, adicione no topo de /etc/pam.d/sudo:
+       auth        sufficient  pam_fprintd.so timeout=15
+
+EOF
+}
+
+post_upgrade() {
+    echo "==> Reinicie o serviço para aplicar a atualização:"
+    echo "    sudo systemctl restart synaptics-0081-fprintd.service"
+}
+
+post_remove() {
+    echo "==> Lembre-se de desmascarar o fprintd padrão caso deseje restaurá-lo:"
+    echo "    sudo systemctl unmask fprintd.service"
+    echo "==> Dados em /var/lib/synaptics-0081 foram preservados (remova manualmente se desejar)."
+}

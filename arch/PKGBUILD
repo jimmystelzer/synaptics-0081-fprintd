@@ -1,0 +1,57 @@
+# Maintainer: Jimmy Stelzer <jimmy.stelzer@gmail.com>
+pkgname=synaptics-0081-fprintd
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="fprintd-compatible D-Bus daemon for Synaptics 06cb:0081 fingerprint reader (Lenovo Yoga 520/720/Flex 5)"
+arch=('any')
+url="https://github.com/jimmystelzer/synaptics-0081-fprintd"
+license=('MIT' 'LicenseRef-Synaptics-Proprietary')
+depends=(
+    'python'
+    'python-gobject'
+    'python-pyusb'
+    'python-cryptography'
+    'python-numpy'
+    'python-opencv'
+    'fprintd'
+)
+makedepends=('innoextract')
+install="${pkgname}.install"
+noextract=('f9y103af.exe')
+source=('https://download.lenovo.com/consumer/mobiles/f9y103af.exe')
+sha256sums=('35b124002e43efcdbf2be4ccf6e0dbfb5f01b4dc76b2ef5bda6f9475f12ab3ca')
+
+build() {
+    local repo_root
+    repo_root="$(realpath "$startdir/..")"
+
+    rm -rf "$srcdir/driver"
+    innoextract -s -d "$srcdir/driver" "$srcdir/f9y103af.exe"
+    python3 "$repo_root/extract_blobs.py" \
+        "$srcdir/driver/app/Source/synaWudfBioUsb.dll" \
+        "$srcdir/blobs_81.py"
+}
+
+package() {
+    local repo_root
+    repo_root="$(realpath "$startdir/..")"
+    local libdir="$pkgdir/usr/lib/$pkgname"
+
+    install -dm755 "$libdir"
+    install -Dm644 "$repo_root/synaptics_0081_core.py" "$libdir/synaptics_0081_core.py"
+    install -Dm755 "$repo_root/synaptics_0081_fprintd.py" "$libdir/synaptics_0081_fprintd.py"
+    install -Dm755 "$repo_root/synaptics_0081_setup.py" "$libdir/synaptics_0081_setup.py"
+    install -Dm644 "$srcdir/blobs_81.py" "$libdir/blobs_81.py"
+
+    install -dm755 "$pkgdir/usr/bin"
+    ln -s "/usr/lib/$pkgname/synaptics_0081_setup.py" "$pkgdir/usr/bin/synaptics-0081-setup"
+
+    install -Dm644 "$repo_root/synaptics-0081-fprintd.service" \
+        "$pkgdir/usr/lib/systemd/system/synaptics-0081-fprintd.service"
+    install -Dm644 "$repo_root/net.reactivated.Fprint.service" \
+        "$pkgdir/etc/dbus-1/system-services/net.reactivated.Fprint.service"
+    install -Dm644 "$repo_root/70-synaptics-06cb-0081.rules" \
+        "$pkgdir/usr/lib/udev/rules.d/70-synaptics-06cb-0081.rules"
+    install -Dm644 "$repo_root/LICENSE" \
+        "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

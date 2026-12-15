@@ -4,3 +4,7 @@ blobs_81.py
 f9y103af.exe
 *.pgm
 *.png
+arch/src/
+arch/pkg/
+arch/*.pkg.tar.*
+arch/f9y103af.exe
