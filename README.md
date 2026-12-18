@@ -8,8 +8,50 @@ Works natively with `pam_fprintd.so`, `fprintd-enroll`, `fprintd-verify`, `fprin
 
 - **USB ID:** `06cb:0081` (`Synaptics, Inc.`)
 - **ROM:** v6.7 build 164, product `0x30` (Metallica / VFS75xx family)
-- **Sensor:** `0x00b5` (`57K0 FM-3297-004`, 112×112 capacitive array)
+- **Sensor:** `0x0c6d` (`57K0 FM-3297-005`, Lenovo Yoga 530-14IKB, default) or `0x00b5` (`57K0 FM-3297-004`, Yoga 520-14IKB); both 112×112 capacitive arrays
 - **Flash IC:** `W25Q80B` (1 MB)
+
+Pick the variant with `SYNAPTICS_0081_VARIANT=0c6d` (default) or `00b5`.
+
+### Sensor type 0x0c6d (Yoga 530 and other units with Lenovo's SGX driver package)
+
+This variant ships with Lenovo's SGX driver (`iry509af40.exe`, `synaWudfBioLenovoLBGSGX.inf`)
+and does not pair with the Yoga 520 data. Its firmware creates partitions from an unsigned
+table, but marks them untrusted, so every read and write fails with `0x04af`. Pairing works with:
+
+- the newer `INIT_1`/`INIT_2` blobs from its own driver (`synaWudfBioUsb.dll` 5.5.2818.1050,
+  blob table group 7) in `blobs_0c6d.py`; with the older `INIT_2` the firmware never checks
+  the table signature;
+- the root key (`0x4f` tag 3, 420 bytes) and the second partition-table signature from the
+  driver's enclave `synaTEE.signed.dll`, in `enclave_0c6d.py`, appended to sha256-hashed entries;
+- a sensor reboot between provisioning (`0x4f`) and the first flash write;
+- the capture program from the same driver, which differs in two bytes from the `0x00b5` one.
+
+`blobs_0c6d.py` and `enclave_0c6d.py` hold data extracted from Lenovo's driver and are not committed.
+
+### Fedora Silverblue / Atomic (read-only /usr)
+
+Recommended: build an RPM and layer it, so rpm-ostree keeps its Python dependencies in step
+with Fedora upgrades. The RPM contains Lenovo's driver data; do not redistribute it.
+
+```bash
+./packaging/build-rpm.sh
+sudo rpm-ostree install "$PWD"/packaging/dist/synaptics-0081-fprintd-VERSION.noarch.rpm
+# update: sudo rpm-ostree uninstall synaptics-0081-fprintd --install "$PWD"/packaging/dist/NEW.rpm
+```
+
+Alternative without layering (uses a venv):
+
+```bash
+sudo ./install-silverblue.sh            # install or update
+sudo ./install-silverblue.sh uninstall  # back to stock fprintd
+```
+
+It installs the code and a venv to `/usr/local/lib/synaptics-0081-fprintd`, keeps state in
+`/var/lib/synaptics-0081`, and installs the daemon as `/etc/systemd/system/fprintd.service`,
+which overrides the stock unit so the stock D-Bus activation starts it. With authselect's
+`with-fingerprint` feature, `sudo`, GDM and the lock screen use it without PAM changes.
+Rerun the installer after a Fedora upgrade that changes the Python version.
 
 Check your hardware with:
 ```bash

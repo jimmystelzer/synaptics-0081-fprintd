@@ -8,3 +8,8 @@ arch/src/
 arch/pkg/
 arch/*.pkg.tar.*
 arch/f9y103af.exe
+# extracted from Lenovo iry509af40.exe (proprietary), and local pairing state
+blobs_0c6d.py
+enclave_0c6d.py
+data/
+packaging/dist/

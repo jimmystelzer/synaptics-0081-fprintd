@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-Utilitário CLI de configuração inicial do synaptics-0081-fprintd.
-Uso:
-  sudo synaptics-0081-setup            # Executa pair + calibrate (configuração inicial completa)
-  sudo synaptics-0081-setup pair       # Apenas factory reset + pareamento TLS 1.2
-  sudo synaptics-0081-setup calibrate  # Apenas calibração analógica (sem dedo no leitor)
-  sudo synaptics-0081-setup info       # Testa sessão TLS 1.2 com o sensor
+Setup tool for synaptics-0081-fprintd.
+Usage:
+  sudo synaptics-0081-setup            # pair + calibrate (complete first-time setup)
+  sudo synaptics-0081-setup pair       # factory reset + TLS 1.2 pairing only
+  sudo synaptics-0081-setup calibrate  # analog calibration only (no finger on the sensor)
+  sudo synaptics-0081-setup info       # test a TLS 1.2 session with the sensor
 """
 
 import argparse
@@ -28,46 +28,46 @@ def _service_is_active() -> bool:
 
 def main() -> None:
     if os.geteuid() != 0:
-        print("Este comando deve ser executado como root: sudo synaptics-0081-setup", file=sys.stderr)
+        print("This command must be run as root: sudo synaptics-0081-setup", file=sys.stderr)
         sys.exit(1)
 
-    parser = argparse.ArgumentParser(description="Configuração inicial do leitor Synaptics 06cb:0081")
+    parser = argparse.ArgumentParser(description="Set up the Synaptics 06cb:0081 fingerprint reader")
     parser.add_argument(
         "action",
         nargs="?",
         default="init",
         choices=["init", "pair", "calibrate", "info"],
-        help="Ação a executar (padrão: init = pair + calibrate)",
+        help="action to run (default: init = pair + calibrate)",
     )
     args = parser.parse_args()
 
     was_active = _service_is_active()
     if was_active:
-        print("[*] Pausando synaptics-0081-fprintd.service temporariamente...")
+        print("[*] Stopping synaptics-0081-fprintd.service for now...")
         subprocess.run(["systemctl", "stop", "synaptics-0081-fprintd.service"], check=True)
 
     engine = Synaptics0081Engine()
     try:
         if args.action in ("init", "pair"):
-            print("[1/2] Executando factory reset e pareamento TLS 1.2 com o sensor 06cb:0081...")
+            print("[1/2] Factory reset and TLS 1.2 pairing with the 06cb:0081 sensor...")
             engine.pair()
-            print("      Pareamento concluído! Aguardando sensor reiniciar...")
+            print("      Paired. Waiting for the sensor to restart...")
             time.sleep(2.0)
 
         if args.action in ("init", "calibrate"):
-            print("[2/2] Executando calibração analógica (NÃO encoste o dedo no leitor)...")
+            print("[2/2] Analog calibration (do NOT touch the sensor)...")
             stats = engine.calibrate()
             for idx, (mean, std) in enumerate(stats[:3], start=1):
-                print(f"      Iteração {idx}/3: mean={mean:.1f}, std={std:.1f}")
+                print(f"      Pass {idx}/3: mean={mean:.1f}, std={std:.1f}")
             print(f"      Clean-slate : mean={stats[-1][0]:.1f}, std={stats[-1][1]:.1f}")
-            print(f"[OK] Calibração salva em {engine.calib_file}")
+            print(f"[OK] Calibration saved to {engine.calib_file}")
 
         if args.action == "info":
             info = engine.check_connection()
-            print(f"[OK] Sessão TLS 1.2 ativa! ROM={info['rom']} product={info['product']} state={info['state']}")
+            print(f"[OK] TLS 1.2 session works. ROM={info['rom']} product={info['product']} state={info['state']}")
     finally:
         if was_active:
-            print("[*] Reiniciando synaptics-0081-fprintd.service...")
+            print("[*] Starting synaptics-0081-fprintd.service again...")
             subprocess.run(["systemctl", "start", "synaptics-0081-fprintd.service"], check=True)
 
 

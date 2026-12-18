@@ -1,0 +1,4 @@
+#!/bin/sh
+# Pair / calibrate / test the Synaptics 06cb:0081 fingerprint reader.
+export SYNAPTICS_0081_DATA_DIR=/var/lib/synaptics-0081
+exec /usr/bin/python3 /usr/lib/synaptics-0081-fprintd/synaptics_0081_setup.py "$@"

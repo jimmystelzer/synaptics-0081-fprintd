@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Daemon D-Bus compatível com fprintd (net.reactivated.Fprint) para o leitor biométrico
-Synaptics 06cb:0081 (Lenovo Yoga 520-14IKB).
+fprintd-compatible D-Bus daemon (net.reactivated.Fprint) for the fingerprint reader
+Synaptics 06cb:0081 (sensor types 0x0c6d and 0x00b5).
 
 Compatível com pam_fprintd.so, fprintd-enroll, fprintd-verify, fprintd-list,
 fprintd-delete, KDE Plasma (Configurações -> Usuários / kscreenlocker / plasmalogin) e sudo.
@@ -130,12 +130,12 @@ class FprintdService:
         caller_name = pwd.getpwuid(uid).pw_name
         target = username if username else caller_name
         if uid != 0 and target != caller_name:
-            raise PermissionError(f"Usuário {caller_name} não autorizado a acessar biometrias de {target}")
+            raise PermissionError(f"User {caller_name} may not access the fingerprints of {target}")
         # Garante que o usuário alvo existe no sistema
         try:
             pwd.getpwnam(target)
         except KeyError as exc:
-            raise ValueError(f"Usuário inexistente: {target}") from exc
+            raise ValueError(f"No such user: {target}") from exc
         return target
 
     def _emit_signal(self, signal_name: str, variant: GLib.Variant) -> None:
@@ -177,7 +177,7 @@ class FprintdService:
         if old_owner and not new_owner:
             with self._state_lock:
                 if self.claimed_by in (name, old_owner):
-                    LOG.info("Cliente %s desconectou sem Release(); liberando dispositivo.", self.claimed_by)
+                    LOG.info("Client %s disconnected without Release(); releasing the device.", self.claimed_by)
                     self._stop_active_op()
                     self.claimed_by = None
                     self.claimed_user = None
@@ -194,14 +194,14 @@ class FprintdService:
                 if not self.engine.is_device_present():
                     invocation.return_dbus_error(
                         "net.reactivated.Fprint.Error.NoSuchDevice",
-                        "Leitor biométrico Synaptics 06cb:0081 não encontrado",
+                        "Synaptics 06cb:0081 fingerprint reader not found",
                     )
                     return
                 invocation.return_value(GLib.Variant("(o)", (DEVICE_PATH,)))
             else:
-                invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", f"Método desconhecido: {method}")
+                invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", f"Unknown method: {method}")
         except Exception as exc:
-            LOG.exception("Erro em Manager.%s: %s", method, exc)
+            LOG.exception("Error in Manager.%s: %s", method, exc)
             invocation.return_dbus_error("net.reactivated.Fprint.Error.Internal", str(exc))
 
     # --- Handlers do Device ---
@@ -215,7 +215,7 @@ class FprintdService:
                 if not fingers:
                     invocation.return_dbus_error(
                         "net.reactivated.Fprint.Error.NoEnrolledPrints",
-                        f"Nenhuma digital cadastrada para {target}",
+                        f"No fingerprints enrolled for {target}",
                     )
                     return
                 invocation.return_value(GLib.Variant("(as)", (fingers,)))
@@ -224,33 +224,33 @@ class FprintdService:
                 (username,) = params.unpack()
                 target = self._resolve_and_authorize_user(sender, username)
                 self.engine.delete_all_fingers(target)
-                LOG.info("DeleteEnrolledFingers(%s) concluído.", target)
+                LOG.info("DeleteEnrolledFingers(%s) done.", target)
                 invocation.return_value(None)
 
             elif method == "DeleteEnrolledFingers2":
                 with self._state_lock:
                     if self.claimed_by != sender or not self.claimed_user:
-                        invocation.return_dbus_error("net.reactivated.Fprint.Error.ClaimDevice", "Dispositivo não reivindicado")
+                        invocation.return_dbus_error("net.reactivated.Fprint.Error.ClaimDevice", "Device not claimed")
                         return
                     target = self.claimed_user
                 self.engine.delete_all_fingers(target)
-                LOG.info("DeleteEnrolledFingers2(%s) concluído.", target)
+                LOG.info("DeleteEnrolledFingers2(%s) done.", target)
                 invocation.return_value(None)
 
             elif method == "DeleteEnrolledFinger":
                 (finger_name,) = params.unpack()
                 with self._state_lock:
                     if self.claimed_by != sender or not self.claimed_user:
-                        invocation.return_dbus_error("net.reactivated.Fprint.Error.ClaimDevice", "Dispositivo não reivindicado")
+                        invocation.return_dbus_error("net.reactivated.Fprint.Error.ClaimDevice", "Device not claimed")
                         return
                     target = self.claimed_user
                 if finger_name not in VALID_FINGERS:
-                    invocation.return_dbus_error("net.reactivated.Fprint.Error.InvalidFingername", f"Dedo inválido: {finger_name}")
+                    invocation.return_dbus_error("net.reactivated.Fprint.Error.InvalidFingername", f"Invalid finger name: {finger_name}")
                     return
                 if not self.engine.delete_finger(target, finger_name):
-                    invocation.return_dbus_error("net.reactivated.Fprint.Error.NoEnrolledPrints", f"Digital {finger_name} não encontrada")
+                    invocation.return_dbus_error("net.reactivated.Fprint.Error.NoEnrolledPrints", f"No fingerprint enrolled for {finger_name}")
                     return
-                LOG.info("DeleteEnrolledFinger(%s, %s) concluído.", target, finger_name)
+                LOG.info("DeleteEnrolledFinger(%s, %s) done.", target, finger_name)
                 invocation.return_value(None)
 
             elif method == "Claim":
@@ -258,36 +258,36 @@ class FprintdService:
                 target = self._resolve_and_authorize_user(sender, username)
                 with self._state_lock:
                     if self.claimed_by is not None and self.claimed_by != sender:
-                        invocation.return_dbus_error("net.reactivated.Fprint.Error.AlreadyInUse", "Dispositivo já está em uso")
+                        invocation.return_dbus_error("net.reactivated.Fprint.Error.AlreadyInUse", "Device already in use")
                         return
                     self.claimed_by = sender
                     self.claimed_user = target
-                LOG.info("Claim(%s) por %s", target, sender)
+                LOG.info("Claim(%s) by %s", target, sender)
                 invocation.return_value(None)
 
             elif method == "Release":
                 with self._state_lock:
                     if self.claimed_by != sender:
-                        invocation.return_dbus_error("net.reactivated.Fprint.Error.ClaimDevice", "Dispositivo não pertence ao chamador")
+                        invocation.return_dbus_error("net.reactivated.Fprint.Error.ClaimDevice", "Device is claimed by another client")
                         return
                     self._stop_active_op()
                     self.claimed_by = None
                     self.claimed_user = None
                     self._set_finger_state_threadsafe(False, False)
-                LOG.info("Release() por %s", sender)
+                LOG.info("Release() by %s", sender)
                 invocation.return_value(None)
 
             elif method == "EnrollStart":
                 (finger_name,) = params.unpack()
                 if finger_name not in VALID_FINGERS:
-                    invocation.return_dbus_error("net.reactivated.Fprint.Error.InvalidFingername", f"Dedo inválido: {finger_name}")
+                    invocation.return_dbus_error("net.reactivated.Fprint.Error.InvalidFingername", f"Invalid finger name: {finger_name}")
                     return
                 with self._state_lock:
                     if self.claimed_by != sender or not self.claimed_user:
-                        invocation.return_dbus_error("net.reactivated.Fprint.Error.ClaimDevice", "Chame Claim() primeiro")
+                        invocation.return_dbus_error("net.reactivated.Fprint.Error.ClaimDevice", "Call Claim() first")
                         return
                     if self._op_thread is not None and self._op_thread.is_alive():
-                        invocation.return_dbus_error("net.reactivated.Fprint.Error.AlreadyInUse", "Operação já em andamento")
+                        invocation.return_dbus_error("net.reactivated.Fprint.Error.AlreadyInUse", "Another operation is in progress")
                         return
                     target = self.claimed_user
                     self._stop_event.clear()
@@ -307,7 +307,7 @@ class FprintdService:
             elif method == "EnrollStop":
                 with self._state_lock:
                     if self.claimed_by != sender:
-                        invocation.return_dbus_error("net.reactivated.Fprint.Error.ClaimDevice", "Dispositivo não reivindicado")
+                        invocation.return_dbus_error("net.reactivated.Fprint.Error.ClaimDevice", "Device not claimed")
                         return
                     self._stop_active_op()
                 LOG.info("EnrollStop()")
@@ -316,19 +316,19 @@ class FprintdService:
             elif method == "VerifyStart":
                 (finger_name,) = params.unpack()
                 if finger_name != "any" and finger_name not in VALID_FINGERS:
-                    invocation.return_dbus_error("net.reactivated.Fprint.Error.InvalidFingername", f"Dedo inválido: {finger_name}")
+                    invocation.return_dbus_error("net.reactivated.Fprint.Error.InvalidFingername", f"Invalid finger name: {finger_name}")
                     return
                 with self._state_lock:
                     if self.claimed_by != sender or not self.claimed_user:
-                        invocation.return_dbus_error("net.reactivated.Fprint.Error.ClaimDevice", "Chame Claim() primeiro")
+                        invocation.return_dbus_error("net.reactivated.Fprint.Error.ClaimDevice", "Call Claim() first")
                         return
                     target = self.claimed_user
                     enrolled = self.engine.list_enrolled(target)
                     if not enrolled or (finger_name != "any" and finger_name not in enrolled):
-                        invocation.return_dbus_error("net.reactivated.Fprint.Error.NoEnrolledPrints", "Nenhuma digital cadastrada")
+                        invocation.return_dbus_error("net.reactivated.Fprint.Error.NoEnrolledPrints", "No fingerprints enrolled")
                         return
                     if self._op_thread is not None and self._op_thread.is_alive():
-                        invocation.return_dbus_error("net.reactivated.Fprint.Error.AlreadyInUse", "Operação já em andamento")
+                        invocation.return_dbus_error("net.reactivated.Fprint.Error.AlreadyInUse", "Another operation is in progress")
                         return
                     self._stop_event.clear()
 
@@ -353,24 +353,24 @@ class FprintdService:
             elif method == "VerifyStop":
                 with self._state_lock:
                     if self.claimed_by != sender:
-                        invocation.return_dbus_error("net.reactivated.Fprint.Error.ClaimDevice", "Dispositivo não reivindicado")
+                        invocation.return_dbus_error("net.reactivated.Fprint.Error.ClaimDevice", "Device not claimed")
                         return
                     self._stop_active_op()
                 LOG.info("VerifyStop()")
                 invocation.return_value(None)
 
             else:
-                invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", f"Método desconhecido: {method}")
+                invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", f"Unknown method: {method}")
 
         except PermissionError as exc:
             invocation.return_dbus_error("net.reactivated.Fprint.Error.PermissionDenied", str(exc))
         except Exception as exc:
-            LOG.exception("Erro em Device.%s: %s", method, exc)
+            LOG.exception("Error in Device.%s: %s", method, exc)
             invocation.return_dbus_error("net.reactivated.Fprint.Error.Internal", str(exc))
 
     def _handle_device_get_prop(self, _conn, _sender, _path, _iface, prop_name) -> GLib.Variant:
         if prop_name == "name":
-            return GLib.Variant("s", "Synaptics 06cb:0081 (Yoga 520)")
+            return GLib.Variant("s", "Synaptics 06cb:0081")
         if prop_name == "num-enroll-stages":
             return GLib.Variant("i", self.engine.ENROLL_STAGES)
         if prop_name == "scan-type":
@@ -379,7 +379,7 @@ class FprintdService:
             return GLib.Variant("b", self.finger_present)
         if prop_name == "finger-needed":
             return GLib.Variant("b", self.finger_needed)
-        raise RuntimeError(f"Propriedade desconhecida: {prop_name}")
+        raise RuntimeError(f"Unknown property: {prop_name}")
 
     # --- Inicialização do serviço no System Bus ---
 
@@ -403,10 +403,10 @@ class FprintdService:
         LOG.info("Objetos D-Bus registrados em %s e %s", MANAGER_PATH, DEVICE_PATH)
 
     def _on_name_acquired(self, _conn: Gio.DBusConnection, name: str) -> None:
-        LOG.info("Serviço D-Bus ativo no barramento de sistema: %s", name)
+        LOG.info("D-Bus service active on the system bus: %s", name)
 
     def _on_name_lost(self, _conn: Gio.DBusConnection, name: str) -> None:
-        LOG.error("Nome D-Bus perdido ou não obtido: %s", name)
+        LOG.error("D-Bus name lost or not acquired: %s", name)
         sys.exit(1)
 
     def run(self) -> None:
