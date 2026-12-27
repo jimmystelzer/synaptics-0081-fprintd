@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Núcleo autônomo do driver Synaptics 06cb:0081 (Lenovo Yoga 520-14IKB).
+Standalone engine of the Synaptics 06cb:0081 driver (sensor types 0x0c6d and 0x00b5).
 Contém transporte USB, TLS 1.2 (0xc005), calibração analógica 0x00b5 (112x112),
 detecção de toque com cancelamento imediato e matching geométrico SIFT + RANSAC.
 """
@@ -28,6 +28,22 @@ from cryptography.hazmat.primitives.asymmetric.utils import Prehashed
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 import blobs_81
+import blobs_0c6d
+import enclave_0c6d
+
+# Sensor variant. Both report USB 06cb:0081 and ROM 6.7 build 164.
+#   "0c6d" (default): 57K0 FM-3297-005, shipped with Lenovo's SGX driver package.
+#          Needs the newer init blobs and capture program from its own Windows driver,
+#          the enclave's root key and a signed partition table in 0x4f, and a sensor
+#          reboot between provisioning and the first flash write.
+#   "00b5": 57K0 FM-3297-004 (Yoga 520-14IKB), the variant this driver was written for.
+VARIANT = os.environ.get("SYNAPTICS_0081_VARIANT", "0c6d").lower()
+if VARIANT not in ("0c6d", "00b5"):
+    raise RuntimeError(f"SYNAPTICS_0081_VARIANT must be 0c6d or 00b5, not {VARIANT!r}")
+if VARIANT == "0c6d":
+    BLOB_INIT_1, BLOB_INIT_2 = blobs_0c6d.BLOB_INIT_1, blobs_0c6d.BLOB_INIT_2
+else:
+    BLOB_INIT_1, BLOB_INIT_2 = blobs_81.BLOB_INIT_1, blobs_81.BLOB_INIT_2
 
 LOG = logging.getLogger("synaptics_0081")
 
@@ -86,6 +102,29 @@ CAPTURE_PROG_00B5 = bytes.fromhex(
     "7000000029000400700000003500040080000000"
 )
 
+# Capture program for this laptop's sensor type 0x0c6d (57K0 FM-3297-005),
+# from its own Windows driver (synaWudfBioUsb.dll 5.5.2818.1050). Differs from
+# the 0x00b5 one in two operands of one instruction in chunk 0x34.
+CAPTURE_PROG_0C6D = bytes.fromhex(
+    "230000002000080000200080000001003200740000000080202004002420000050207736282001003020"
+    "01003c208000082138000c210000482106004c210000582000005c20000060200000682005006c200149"
+    "70200141742001887820018084202000942001809c200902a0200b19b4200300b8203b04bc201400c020"
+    "0200c4200100c82002003300100000000080cc200000f503d0200000a1013200440000000080dc20e803"
+    "e0206401e420d002e8200001f0200500f8200500fc200000b8203a000008040014080000080800000808"
+    "00001408300008080000140831001c081a0032000c0000000080501101004c111e003400780100000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000102317102317102316102316102316010650"
+    "5206001025010100000007c8078c06ff00004f80006d0300280307030990098db00b90880991858e08c1"
+    "810b9190910ac1b8928a0993878a890b9388898908c88191890ac8889289099a818a890b9a88898908d0"
+    "8191890ad08892890802818a095a810a0288890b5a8808d98189890ad9908989095e8289890b5e888989"
+    "08e18189890ae190898909648289890b648889096e8108e981890b6e880ae99091b9096f828a8f0b6f88"
+    "918908f0818a890af090898909768289910b76b8918a08f88792910af8888a92097c81898a0b7c090180"
+    "89890b01888991097f8189920b7f09088089920b088889920c07030307200402000000002f0004007000"
+    "000029000400700000003500040080000000"
+)
+CAPTURE_PROG = CAPTURE_PROG_0C6D if VARIANT == "0c6d" else CAPTURE_PROG_00B5
+
 FLASH_LAYOUT_0081 = [
     (1, 4, 7, 0x00001000, 0x00001000),
     (2, 1, 2, 0x00002000, 0x0003E000),
@@ -131,10 +170,10 @@ def hs_key() -> int:
 
 def assert_status(rsp: bytes, ctx: str = "") -> bytes:
     if len(rsp) < 2:
-        raise RuntimeError(f"Resposta USB curta ({ctx}): {rsp.hex()}")
+        raise RuntimeError(f"Short USB reply ({ctx}): {rsp.hex()}")
     err = struct.unpack_from("<H", rsp, 0)[0]
     if err != 0:
-        raise RuntimeError(f"Erro do sensor ({ctx}): 0x{err:04x}")
+        raise RuntimeError(f"Sensor error ({ctx}): 0x{err:04x}")
     return rsp
 
 
@@ -177,7 +216,7 @@ def _decode_insn(b: bytes):
         return 14, 1, (op0 & 0x38) >> 3, op0 & 7
     if (op0 & 0xC0) == 0xC0:
         return 15, 2, (op0 & 0x38) >> 3, op0 & 7, 0x100 if b[1] == 0 else b[1]
-    raise RuntimeError(f"Instrução timeslot desconhecida: 0x{op0:02x}")
+    raise RuntimeError(f"Unknown timeslot instruction: 0x{op0:02x}")
 
 
 def _find_nth_insn(b: bytes, opcode: int, n: int) -> int:
@@ -189,7 +228,7 @@ def _find_nth_insn(b: bytes, opcode: int, n: int) -> int:
             if n == 0:
                 return pc
         pc += sz
-    raise RuntimeError(f"Opcode {opcode} não encontrado na tabela timeslot")
+    raise RuntimeError(f"Opcode {opcode} not found in the timeslot table")
 
 
 def _find_nth_regwrite(b: bytes, reg_addr: int, n: int) -> int:
@@ -201,7 +240,7 @@ def _find_nth_regwrite(b: bytes, reg_addr: int, n: int) -> int:
             if n == 0:
                 return pc
         pc += sz
-    raise RuntimeError(f"Regwrite 0x{reg_addr:08x} não encontrado na tabela timeslot")
+    raise RuntimeError(f"Register write 0x{reg_addr:08x} not found in the timeslot table")
 
 
 def _bitpack(b: bytes) -> tuple[int, int, bytes]:
@@ -236,15 +275,32 @@ def _add_s8(a: int, b: int) -> int:
 class UsbTransport:
     def __init__(self) -> None:
         self.dev = None
+        self._stale = None  # (bus, address, deadline) of a device that is rebooting
 
     @staticmethod
     def is_present() -> bool:
         return usb.core.find(idVendor=VENDOR_ID, idProduct=PRODUCT_ID) is not None
 
-    def open(self, retries: int = 12, delay: float = 0.4) -> None:
+    def mark_rebooting(self) -> None:
+        """Call after a reboot command: open() then waits for the sensor to re-enumerate.
+
+        The old USB device stays visible for a few ms after the command. The deadline
+        covers the case where the sensor did not actually reboot.
+        """
+        if self.dev is not None:
+            self._stale = (self.dev.bus, self.dev.address, time.monotonic() + 3.0)
+
+    def _is_stale(self, dev) -> bool:
+        if self._stale is None:
+            return False
+        bus, address, deadline = self._stale
+        return (dev.bus, dev.address) == (bus, address) and time.monotonic() < deadline
+
+    def open(self, retries: int = 50, delay: float = 0.1) -> None:
+        last_error = None
         for _ in range(retries):
             dev = usb.core.find(idVendor=VENDOR_ID, idProduct=PRODUCT_ID)
-            if dev is not None:
+            if dev is not None and not self._is_stale(dev):
                 self.dev = dev
                 self.dev.default_timeout = 10000
                 try:
@@ -252,10 +308,17 @@ class UsbTransport:
                         self.dev.detach_kernel_driver(0)
                 except (NotImplementedError, usb.core.USBError):
                     pass
-                self.dev.set_configuration()
-                return
+                try:
+                    self.dev.set_configuration()
+                    self._stale = None
+                    return
+                except usb.core.USBError as exc:  # vanished while opening; look again
+                    last_error = exc
+                    self.close()
             time.sleep(delay)
-        raise RuntimeError("Leitor biométrico Synaptics 06cb:0081 não encontrado.")
+        if last_error is not None:
+            raise last_error
+        raise RuntimeError("Synaptics 06cb:0081 fingerprint reader not found.")
 
     def close(self) -> None:
         if self.dev is not None:
@@ -331,10 +394,10 @@ class TlsChannel:
     def handle_priv(self, body: bytes) -> None:
         self.priv_blob = body
         if body[0] != 2:
-            raise RuntimeError("Sensor não pareado com este host Linux (prefixo de chave incompatível).")
+            raise RuntimeError("Sensor is not paired with this host (unexpected key prefix); run synaptics-0081-setup pair.")
         c, mac = body[1:-32], body[-32:]
         if mac != hmac.new(self.psk_validation_key, c, hashlib.sha256).digest():
-            raise RuntimeError("Falha de HMAC na chave privada da flash — execute o pareamento.")
+            raise RuntimeError("HMAC check of the stored private key failed; run synaptics-0081-setup pair.")
         iv, ct = c[:16], c[16:]
         dec = Cipher(algorithms.AES(self.psk_encryption_key), modes.CBC(iv), backend=BACKEND).decryptor()
         m = dec.update(ct) + dec.finalize()
@@ -361,7 +424,7 @@ class TlsChannel:
             body = reply[pos + 36 : pos + 36 + sz]
             pos += 36 + sz
             if hashlib.sha256(body).digest() != expected_hash:
-                raise RuntimeError(f"Hash inválido no bloco TLS 0x{blk_id:04x}")
+                raise RuntimeError(f"Invalid hash in TLS block 0x{blk_id:04x}")
             if blk_id == 3:
                 self.tls_cert = body
             elif blk_id == 4:
@@ -369,7 +432,7 @@ class TlsChannel:
             elif blk_id == 6:
                 self.handle_ecdh(body)
         if not self.tls_cert or self.priv_key is None or self.ecdh_q is None:
-            raise RuntimeError("Partição 1 sem credenciais TLS válidas.")
+            raise RuntimeError("Partition 1 holds no valid TLS credentials; run synaptics-0081-setup pair.")
 
     def make_tls_flash(self) -> bytes:
         def blk(bid: int, body: bytes) -> bytes:
@@ -426,7 +489,7 @@ class TlsChannel:
         body, mac = b[:-32], b[-32:]
         hdr = struct.pack(">BBBH", t, 3, 3, len(body))
         if hmac.new(self.validation_key, hdr + body, hashlib.sha256).digest() != mac:
-            raise RuntimeError("HMAC TLS inválido!")
+            raise RuntimeError("Invalid TLS HMAC")
         return body
 
     def _make_handshake_rec(self, b: bytes) -> bytes:
@@ -498,7 +561,7 @@ class TlsChannel:
             t, mj, mn, sz = struct.unpack_from(">BBBH", rsp, 0)
             pkt, rsp = rsp[5 : 5 + sz], rsp[5 + sz :]
             if mj != 3 or mn != 3:
-                raise RuntimeError(f"Versão TLS inesperada: {mj}.{mn}")
+                raise RuntimeError(f"Unexpected TLS version: {mj}.{mn}")
             if t == 0x16:
                 self._handle_handshake(pkt)
             elif t == 0x14:
@@ -506,7 +569,7 @@ class TlsChannel:
             elif t == 0x17:
                 app_data += self._validate(0x17, self._decrypt(pkt))
             else:
-                raise RuntimeError(f"Registro TLS desconhecido: 0x{t:02x}")
+                raise RuntimeError(f"Unknown TLS record: 0x{t:02x}")
         return app_data
 
     def _handle_handshake(self, hs: bytes) -> None:
@@ -523,18 +586,18 @@ class TlsChannel:
                 sid_len = body[34]
                 suite = struct.unpack_from(">H", body, 35 + sid_len)[0]
                 if suite != 0xC005:
-                    raise RuntimeError(f"Cipher suite inesperada: 0x{suite:04x}")
+                    raise RuntimeError(f"Unexpected cipher suite: 0x{suite:04x}")
             elif t in (0x0D, 0x0E):
                 pass
             elif t == 0x14:
                 expected = prf(self.master_secret, b"server finished" + self.handshake_hash.copy().digest(), 0x0C)
                 if body != expected:
-                    raise RuntimeError("Server Finished inválido!")
+                    raise RuntimeError("Invalid Server Finished")
             self.handshake_hash.update(hdr + body)
 
 
 class Synaptics0081Engine:
-    """Engine biométrica completa por usuário para o daemon fprintd."""
+    """Per-user fingerprint engine used by the fprintd-compatible daemon."""
 
     ENROLL_STAGES = 8
     MATCH_MIN_INLIERS = 13  # Dedo errado ~0-5, dedo certo ~20-60+
@@ -558,7 +621,7 @@ class Synaptics0081Engine:
     def _user_dir(self, username: str) -> Path:
         safe = "".join(c for c in username if c.isalnum() or c in ("-", "_", "."))
         if not safe or safe in (".", ".."):
-            raise ValueError(f"Usuário inválido: {username!r}")
+            raise ValueError(f"Invalid user name: {username!r}")
         return self.users_dir / safe
 
     def list_enrolled(self, username: str) -> list[str]:
@@ -589,14 +652,14 @@ class Synaptics0081Engine:
         """Abre USB + TLS 1.2 + carrega BLOB_CAPTURE_PATCH e retorna (cmd02, lpf, bg_px)."""
         calib_data, bg_px = self._load_calibration()
         if not calib_data or not bg_px:
-            raise RuntimeError(f"Calibração não encontrada em {self.calib_file}")
+            raise RuntimeError(f"No calibration at {self.calib_file}; run synaptics-0081-setup calibrate")
 
         self.usb.open()
         try:
             assert_status(self.usb.cmd(b"\x01"), "ROM_INFO")
             assert_status(self.usb.cmd(b"\x19"), "CMD_19")
             self.usb.cmd(b"\x43\x02")
-            assert_status(self.usb.cmd(b"\x06" + blobs_81.BLOB_INIT_1), "BLOB_INIT_1")
+            assert_status(self.usb.cmd(b"\x06" + BLOB_INIT_1), "BLOB_INIT_1")
 
             # Lê Partição 1 (certificados + chave privada protegida)
             rsp_p1 = assert_status(self.usb.cmd(struct.pack("<BBBHLL", 0x40, 1, 1, 0, 0, 0x1000)), "READ_P1")
@@ -618,7 +681,7 @@ class Synaptics0081Engine:
                     break
                 pos += l
             if not factory_cal:
-                raise RuntimeError("Factory calibration bits (subtag 3) não encontrados")
+                raise RuntimeError("Factory calibration bits (subtag 3) not found")
 
             assert_status(self.tls.cmd(b"\x06" + blobs_81.BLOB_CAPTURE_PATCH), "BLOB_CAPTURE_PATCH")
             cmd02, lpf = self._build_cmd_02(factory_cal, calib_data=calib_data, num_frames=3)
@@ -634,6 +697,7 @@ class Synaptics0081Engine:
             except Exception:
                 pass
             self.tls.reset_state()
+            self.usb.mark_rebooting()
             self.usb.close()
 
     def _load_calibration(self) -> tuple[bytes, bytes]:
@@ -647,7 +711,7 @@ class Synaptics0081Engine:
     def _average_frame(raw: bytes, lpf: int) -> bytes:
         frame_size = lpf * BYTES_PER_LINE
         if len(raw) < frame_size * 2:
-            raise RuntimeError(f"Frame USB truncado: {len(raw)} bytes")
+            raise RuntimeError(f"Truncated USB frame: {len(raw)} bytes")
         frame = raw[frame_size : frame_size * 2]
         interleave = lpf // SENSOR_HEIGHT
         out = []
@@ -666,7 +730,7 @@ class Synaptics0081Engine:
 
     @staticmethod
     def _build_cmd_02(factory_cal: bytes, calib_data: bytes = b"", num_frames: int = 3) -> tuple[bytes, int]:
-        chunks = _split_chunks(CAPTURE_PROG_00B5)
+        chunks = _split_chunks(CAPTURE_PROG)
         lines_2d = [struct.unpack("<L", v)[0] for k, v in chunks if k == 0x2F][0]
         lpf = lines_2d * REPEAT_MULTIPLIER
 
@@ -854,7 +918,7 @@ class Synaptics0081Engine:
         rsp = self.tls.cmd(b"\x1a")
         err = struct.unpack_from("<H", rsp, 0)[0]
         if err not in (0, 0x0491):
-            raise RuntimeError(f"Erro em 0x1a cleanup: 0x{err:04x}")
+            raise RuntimeError(f"0x1a cleanup failed: 0x{err:04x}")
 
     def _erase_flash(self, part: int) -> None:
         assert_status(self.tls.cmd(b"\x06" + blobs_81.BLOB_DB_WRITE_ENABLE), "DB_WRITE_ENABLE")
@@ -872,7 +936,7 @@ class Synaptics0081Engine:
             self._call_cleanups()
 
     def pair(self) -> None:
-        """Executa factory reset (0x10) e pareamento TLS 1.2 (0x4f + 0x50) salvando chaves em data_dir."""
+        """Factory-reset the sensor (0x10) and pair it over TLS 1.2 (0x4f + 0x50); keys go to data_dir."""
         with self._hw_lock:
             self.data_dir.mkdir(parents=True, exist_ok=True)
             os.chmod(self.data_dir, 0o700)
@@ -882,9 +946,14 @@ class Synaptics0081Engine:
                 assert_status(self.usb.cmd(b"\x01"), "ROM_INFO")
                 assert_status(self.usb.cmd(b"\x19"), "CMD_19")
                 self.usb.cmd(b"\x43\x02")
-                assert_status(self.usb.cmd(b"\x06" + blobs_81.BLOB_INIT_1), "BLOB_INIT_1")
-                assert_status(self.usb.cmd(b"\x06" + blobs_81.BLOB_INIT_2), "BLOB_INIT_2")
-                assert_status(self.usb.cmd(b"\x10" + b"\x00" * 97), "FACTORY_RESET_0x10")
+                assert_status(self.usb.cmd(b"\x06" + BLOB_INIT_1), "BLOB_INIT_1")
+                assert_status(self.usb.cmd(b"\x06" + BLOB_INIT_2), "BLOB_INIT_2")
+                _rst = self.usb.cmd(b"\x10" + b"\x00" * 97)
+                _rst_st = struct.unpack_from("<H", _rst, 0)[0]
+                if _rst_st not in (0x0000, 0x0404):  # 0x0404 = already reset / nothing to do
+                    assert_status(_rst, "FACTORY_RESET_0x10")
+                elif _rst_st == 0x0404:
+                    LOG.info("FACTORY_RESET_0x10: 0x0404 (already reset), continuing")
                 self._call_cleanups()
                 assert_status(self.usb.cmd(b"\x05\x02\x00"), "REBOOT_AFTER_RESET")
             finally:
@@ -896,12 +965,12 @@ class Synaptics0081Engine:
             try:
                 assert_status(self.usb.cmd(b"\x01"), "ROM_INFO")
                 assert_status(self.usb.cmd(b"\x19"), "CMD_19")
-                assert_status(self.usb.cmd(b"\x06" + blobs_81.BLOB_INIT_1), "BLOB_INIT_1")
+                assert_status(self.usb.cmd(b"\x06" + BLOB_INIT_1), "BLOB_INIT_1")
                 assert_status(self.usb.cmd(b"\x3e"), "GET_FLASH_INFO")
                 assert_status(self.usb.cmd(struct.pack("<BLLB", 0x08, 0x8000205C, 7, 4)), "WRITE_REG")
                 assert_status(self.usb.cmd(struct.pack("<BLB", 0x07, 0x80002080, 4)), "READ_REG")
                 assert_status(self.usb.cmd(b"\x75"), "IDENTIFY_SENSOR")
-                assert_status(self.usb.cmd(b"\x06" + blobs_81.BLOB_INIT_2), "BLOB_INIT_2")
+                assert_status(self.usb.cmd(b"\x06" + BLOB_INIT_2), "BLOB_INIT_2")
 
                 skey = ec.generate_private_key(ec.SECP256R1(), BACKEND)
                 snums = skey.private_numbers()
@@ -912,10 +981,20 @@ class Synaptics0081Engine:
 
                 # W25Q80B (1 MB, sector 4096, erase cmd 0x20)
                 flash_params = struct.pack("<LLxxBx", 1048576, 4096, 0x20)
-                part_entries = []
-                for pid, ptype, access, off, sz in FLASH_LAYOUT_0081:
-                    hdr = struct.pack("<BBHLL", pid, ptype, access, off, sz)
-                    part_entries.append(hdr + b"\x00" * 4 + hashlib.sha256(hdr).digest())
+
+                # Partition table (tag 1): per entry the 12-byte core, 4 zero bytes and
+                # sha256(core). 0x0c6d firmware only trusts a table that carries the
+                # enclave's signature; an unsigned one is created, but every partition
+                # access then fails with 0x04af.
+                table = b"".join(
+                    hdr + b"\x00" * 4 + hashlib.sha256(hdr).digest()
+                    for hdr in (struct.pack("<BBHLL", *p) for p in FLASH_LAYOUT_0081)
+                )
+                if VARIANT == "0c6d":
+                    table += enclave_0c6d.TABLE_SIGNATURE
+                    root_key = enclave_0c6d.ROOT_KEY
+                else:
+                    root_key = CRT_HARDCODED
 
                 cert_msg = (
                     struct.pack("<LL", 0x17, 0x20)
@@ -932,9 +1011,9 @@ class Synaptics0081Engine:
                 cmd_4f = (
                     b"\x4f\x00\x00\x00\x00"
                     + whdr(0, flash_params)
-                    + whdr(1, b"".join(part_entries))
+                    + whdr(1, table)
                     + whdr(5, cert_req)
-                    + whdr(3, CRT_HARDCODED)
+                    + whdr(3, root_key)
                 )
                 rsp_4f = assert_status(self.usb.cmd(cmd_4f), "PROVISION_0x4f")
                 crt_len = struct.unpack_from("<L", rsp_4f, 2)[0]
@@ -946,6 +1025,23 @@ class Synaptics0081Engine:
                 self.tls.handle_ecdh(rsp_50[2:][-400:])
                 self.tls.handle_priv(self.tls.encrypt_priv_blob(c_priv, c_pub))
 
+                if VARIANT == "0c6d":
+                    # The new table only becomes usable after a reboot. The pairing
+                    # (host key, sensor-signed cert, ECDH key) is held host-side and
+                    # still valid afterwards.
+                    assert_status(self.usb.cmd(b"\x05\x02\x00"), "REBOOT_AFTER_PROVISION")
+                    self.usb.close()
+                    time.sleep(2.0)
+                    self.usb.open()
+                    self.tls.reset_state()
+                    assert_status(self.usb.cmd(b"\x01"), "ROM_INFO")
+                    assert_status(self.usb.cmd(b"\x19"), "CMD_19")
+                    self.usb.cmd(b"\x43\x02")
+                    assert_status(self.usb.cmd(b"\x06" + BLOB_INIT_1), "BLOB_INIT_1")
+                    assert_status(self.usb.cmd(b"\x3e"), "GET_FLASH_INFO")
+                    assert_status(self.usb.cmd(b"\x75"), "IDENTIFY_SENSOR")
+                    assert_status(self.usb.cmd(b"\x06" + BLOB_INIT_2), "BLOB_INIT_2")
+
                 self.tls.open()
                 for pid in (1, 2, 5, 6, 4):
                     self._erase_flash(pid)
@@ -954,7 +1050,7 @@ class Synaptics0081Engine:
                 self._close_tls_session()
 
     def calibrate(self) -> list[tuple[float, float]]:
-        """Executa calibração analógica de 3 passos (sem dedo no leitor!) e salva calib_0081.bin."""
+        """Run the 3-pass analog calibration (no finger on the sensor!) and save calib_0081.bin."""
         with self._hw_lock:
             self.data_dir.mkdir(parents=True, exist_ok=True)
             os.chmod(self.data_dir, 0o700)
@@ -965,7 +1061,7 @@ class Synaptics0081Engine:
                 assert_status(self.usb.cmd(b"\x01"), "ROM_INFO")
                 assert_status(self.usb.cmd(b"\x19"), "CMD_19")
                 self.usb.cmd(b"\x43\x02")
-                assert_status(self.usb.cmd(b"\x06" + blobs_81.BLOB_INIT_1), "BLOB_INIT_1")
+                assert_status(self.usb.cmd(b"\x06" + BLOB_INIT_1), "BLOB_INIT_1")
 
                 rsp_p1 = assert_status(self.usb.cmd(struct.pack("<BBBHLL", 0x40, 1, 1, 0, 0, 0x1000)), "READ_P1")
                 sz = struct.unpack_from("<L", rsp_p1, 2)[0]
@@ -1028,7 +1124,7 @@ class Synaptics0081Engine:
                 self._close_tls_session()
 
     def check_connection(self) -> dict:
-        """Testa abrir sessão TLS 1.2 completa e retorna informações do sensor."""
+        """Open a full TLS 1.2 session and return sensor information."""
         with self._hw_lock:
             cmd02, _, _ = self._open_tls_session()
             try:
@@ -1059,7 +1155,7 @@ class Synaptics0081Engine:
             try:
                 cmd02, lpf, bg_px = self._open_tls_session()
             except Exception as exc:
-                LOG.exception("Falha ao abrir sessão TLS no enroll: %s", exc)
+                LOG.exception("Could not open TLS session for enroll: %s", exc)
                 on_finger_state(False, False)
                 on_status("enroll-unknown-error", True)
                 return
@@ -1111,7 +1207,7 @@ class Synaptics0081Engine:
                 LOG.info("Enroll cancelado (%s/%s)", username, finger)
                 on_finger_state(False, False)
             except Exception as exc:
-                LOG.exception("Erro durante enroll: %s", exc)
+                LOG.exception("Error during enroll: %s", exc)
                 on_finger_state(False, False)
                 on_status("enroll-unknown-error", True)
             finally:
@@ -1149,7 +1245,7 @@ class Synaptics0081Engine:
             try:
                 cmd02, lpf, bg_px = self._open_tls_session()
             except Exception as exc:
-                LOG.exception("Falha ao abrir sessão TLS no verify: %s", exc)
+                LOG.exception("Could not open TLS session for verify: %s", exc)
                 on_finger_state(False, False)
                 on_status("verify-unknown-error", True)
                 return
@@ -1194,7 +1290,7 @@ class Synaptics0081Engine:
                 LOG.info("Verify cancelado (%s/%s)", username, finger)
                 on_finger_state(False, False)
             except Exception as exc:
-                LOG.exception("Erro durante verify: %s", exc)
+                LOG.exception("Error during verify: %s", exc)
                 on_finger_state(False, False)
                 on_status("verify-unknown-error", True)
             finally:
